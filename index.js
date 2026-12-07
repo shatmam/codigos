@@ -13,7 +13,26 @@ app.use(express.static(path.join(__dirname, "public")));
 const EMAIL_USER = process.env.EMAIL_USER; 
 const EMAIL_PASS = process.env.EMAIL_PASS; 
 
+const SERVICIOS_VALIDOS = ["netflix", "disney", "hbo"];
+const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Uso:
+//   /api/emails                                  -> búsqueda general (como antes)
+//   /api/emails?servicio=netflix&correo=a@b.com  -> solo ese servicio y solo ese correo
 app.get("/api/emails", async (req, res) => {
+    const servicio = (req.query.servicio || "").toString().toLowerCase().trim();
+    const correoFiltro = (req.query.correo || "").toString().toLowerCase().trim();
+
+    if (servicio && !SERVICIOS_VALIDOS.includes(servicio)) {
+        return res.status(400).json({ error: "Servicio no válido" });
+    }
+    if (correoFiltro && (correoFiltro.length > 254 || !REGEX_CORREO.test(correoFiltro))) {
+        return res.status(400).json({ error: "Correo no válido" });
+    }
+    if (servicio && !correoFiltro) {
+        return res.status(400).json({ error: "Falta el correo de la cuenta" });
+    }
+
     const client = new ImapFlow({
         host: "imap.gmail.com", port: 993, secure: true,
         auth: { user: EMAIL_USER, pass: EMAIL_PASS },
@@ -26,12 +45,18 @@ app.get("/api/emails", async (req, res) => {
 
         let emailsParaMostrar = [];
 
-        // Buscamos correos de Netflix, Disney y HBO Max (últimos 15 de cada uno)
-        const buscarSeqs = async (texto) => ((await client.search({ from: texto })) || []).slice(-15);
+        // Búsqueda general: últimos 15 de cada servicio. Consulta por correo: últimos 5.
+        const limite = correoFiltro ? 5 : 15;
+        const buscarSeqs = async (texto) => {
+            const criterio = correoFiltro ? { from: texto, to: correoFiltro } : { from: texto };
+            return ((await client.search(criterio)) || []).slice(-limite);
+        };
 
-        const netflixSeqs = await buscarSeqs("netflix");
-        const disneySeqs = await buscarSeqs("disney");
-        const hboSeqs = [...new Set([...(await buscarSeqs("hbomax")), ...(await buscarSeqs("max.com"))])];
+        const netflixSeqs = (!servicio || servicio === "netflix") ? await buscarSeqs("netflix") : [];
+        const disneySeqs = (!servicio || servicio === "disney") ? await buscarSeqs("disney") : [];
+        const hboSeqs = (!servicio || servicio === "hbo")
+            ? [...new Set([...(await buscarSeqs("hbomax")), ...(await buscarSeqs("max.com"))])].sort((a, b) => a - b).slice(-limite)
+            : [];
 
         // Unimos todo y dejamos los más recientes primero
         let list = [...new Set([...netflixSeqs, ...disneySeqs, ...hboSeqs])].sort((a, b) => b - a);
@@ -39,6 +64,11 @@ app.get("/api/emails", async (req, res) => {
 
         for (let seq of list) {
             let msg = await client.fetchOne(seq, { source: true, envelope: true });
+
+            // Si se consulta por correo, solo pasan los dirigidos a esa cuenta
+            const destinatarios = (msg.envelope.to || []).map(t => (t.address || "").toLowerCase().trim());
+            if (correoFiltro && !destinatarios.includes(correoFiltro)) continue;
+
             let subject = (msg.envelope.subject || "").toLowerCase();
             let parsed = await simpleParser(msg.source);
             let contenido = (parsed.text || "").toLowerCase();
@@ -64,7 +94,7 @@ app.get("/api/emails", async (req, res) => {
             const esAccesoUtil = (esNetflix && esAccesoUtilNetflix) || ((esDisney || esHBO) && esAccesoUtilOtros);
 
             if (esAccesoUtil && !esCorreoDeCambio) {
-                const correoDestino = (msg.envelope.to[0].address || "").toLowerCase().trim();
+                const correoDestino = (destinatarios[0] || "");
 
                 const fechaRD = new Date(msg.envelope.date).toLocaleString('es-DO', {
                     timeZone: 'America/Santo_Domingo', hour: '2-digit', minute: '2-digit', hour12: true
