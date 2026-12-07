@@ -83,7 +83,10 @@ app.get("/api/emails", async (req, res) => {
             // ¿Trae un código de 6 dígitos?
             const tieneCodigo6 = /(^|\D)\d{6}(\D|$)/.test(parsed.text || subject);
 
-            const esCorreoDeCambio = subject.includes("cambio") || subject.includes("cuenta") || subject.includes("contraseña") || subject.includes("password") || subject.includes("sesión") || contenido.includes("cambiar la información") || contenido.includes("restablecer tu contraseña");
+            // Los códigos de inicio de sesión ("Tu código de inicio de sesión...") sí deben pasar
+            const esCodigoInicioSesion = (subject.includes("código") || subject.includes("codigo")) && (subject.includes("sesión") || subject.includes("sesion"));
+
+            const esCorreoDeCambio = subject.includes("cambio") || subject.includes("cuenta") || subject.includes("contraseña") || subject.includes("password") || (subject.includes("sesión") && !esCodigoInicioSesion) || contenido.includes("cambiar la información") || contenido.includes("restablecer tu contraseña");
 
             // Netflix: lo que ya pasaba + correos con código de 6 dígitos
             const esAccesoUtilNetflix = subject.includes("código") || subject.includes("codigo") || subject.includes("temporal") || subject.includes("hogar") || subject.includes("viaje") || tieneCodigo6;
