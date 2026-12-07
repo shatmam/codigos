@@ -23,8 +23,6 @@
         button:hover { background-color: #f40612; }
         button:disabled { background-color: #555; cursor: not-allowed; }
         
-        #lista { margin-top: 20px; text-align: left; }
-        
         .email-card { 
             background: #2f2f2f; padding: 15px; border-radius: 8px; margin-bottom: 15px; 
             border-left: 5px solid #e50914;
@@ -37,47 +35,22 @@
         .email-to { color: #00df81; font-weight: bold; margin-bottom: 10px; display: block; }
         .email-body { background: white; color: black; padding: 10px; border-radius: 4px; overflow: auto; }
 
-        /* Estilos de la Pantalla de Bloqueo / Modal de Clave */
-        #login-overlay {
-            position: fixed;
-            top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0, 0, 0, 0.95);
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            z-index: 9999;
+        /* Tarjetas por servicio */
+        .servicio-card {
+            background: #1f1f1f; padding: 20px; border-radius: 10px; margin-bottom: 20px;
+            text-align: left; border-top: 5px solid var(--color);
         }
-
-        .login-box {
-            background: #222;
-            padding: 30px;
-            border-radius: 10px;
-            box-shadow: 0 0 15px rgba(229, 9, 20, 0.5);
-            max-width: 320px;
-            width: 90%;
+        .servicio-card h2 { margin: 0 0 5px; color: var(--color); }
+        .servicio-card .desc { font-size: 13px; color: #aaa; margin: 0 0 12px; }
+        .servicio-card input[type="email"] {
+            width: 100%; padding: 12px; margin-bottom: 10px; border: 1px solid #444;
+            border-radius: 5px; background: #111; color: white; font-size: 16px; box-sizing: border-box;
         }
-
-        .login-box h2 { margin-top: 0; color: #e50914; }
-
-        .login-box input[type="password"] {
-            width: 100%;
-            padding: 12px;
-            margin: 15px 0;
-            border: 1px solid #444;
-            border-radius: 5px;
-            background: #111;
-            color: white;
-            font-size: 16px;
-            box-sizing: border-box;
-            text-align: center;
-        }
-
-        .error-msg {
-            color: #ff4d4d;
-            font-size: 14px;
-            margin-top: 10px;
-            display: none;
-        }
+        .servicio-card button { background-color: var(--color); }
+        .servicio-card button:hover { background-color: var(--color); filter: brightness(1.15); }
+        .servicio-card button:disabled { background-color: #555; filter: none; }
+        .servicio-card .resultado { margin-top: 15px; }
+        .servicio-card .email-card { border-left-color: var(--color); }
 
         /* Spinner */
         .spinner {
@@ -95,83 +68,68 @@
 </head>
 <body>
 
-    <!-- Pantalla de Inicio de Sesión / Clave -->
-    <div id="login-overlay">
-        <div class="login-box">
-            <h2>Acceso Restringido</h2>
-            <p style="font-size: 14px; color: #ccc;">Ingresa la contraseña para acceder al panel:</p>
-            <input type="password" id="clave-input" placeholder="Contraseña..." onkeypress="evaluarTecla(event)">
-            <button onclick="validarClave()">ENTRAR</button>
-            <div id="error-msg" class="error-msg">Contraseña incorrecta.</div>
-        </div>
-    </div>
-
     <!-- Contenido Principal -->
     <div class="container">
         <h1>SISTEMA DE CÓDIGOS</h1>
-        
-        <button id="btn" onclick="obtenerCorreos()">BUSCAR CÓDIGOS RECIENTES</button>
 
-        <div id="lista"></div>
+        <!-- Tarjetas por servicio (se generan abajo en el script) -->
+        <div id="tarjetas"></div>
+
     </div>
 
     <script>
-        // CONFIGURACIÓN: Cambia esta clave por la que tú quieras utilizar
-        const CLAVE_CORRECTA = "wolf909090"; 
+        // ===== Tarjetas por servicio =====
+        const SERVICIOS = [
+            { id: 'netflix', nombre: 'Netflix',  color: '#e50914' },
+            { id: 'disney',  nombre: 'Disney+',  color: '#2f6bff' },
+            { id: 'hbo',     nombre: 'HBO Max',  color: '#8a4dff' }
+        ];
 
-        // Comprobar si ya ingresó la clave previamente en esta sesión
-        window.onload = function() {
-            if (sessionStorage.getItem('acceso_concedido') === 'true') {
-                document.getElementById('login-overlay').style.display = 'none';
-            }
-        };
+        const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-        function validarClave() {
-            const inputVal = document.getElementById('clave-input').value;
-            const errorMsg = document.getElementById('error-msg');
+        function crearTarjetas() {
+            const cont = document.getElementById('tarjetas');
+            SERVICIOS.forEach(s => {
+                const card = document.createElement('div');
+                card.className = 'servicio-card';
+                card.style.setProperty('--color', s.color);
+                card.innerHTML = `
+                    <h2>${s.nombre}</h2>
+                    <p class="desc">Escribe el correo de la cuenta para consultar su código.</p>
+                    <input type="email" id="correo-${s.id}" placeholder="correo@ejemplo.com" autocomplete="off">
+                    <button id="btn-${s.id}" onclick="consultarServicio('${s.id}')">CONSULTAR CÓDIGO</button>
+                    <div class="resultado" id="resultado-${s.id}"></div>
+                `;
+                cont.appendChild(card);
 
-            if (inputVal === CLAVE_CORRECTA) {
-                // Guardar acceso en la sesión y ocultar pantalla de acceso
-                sessionStorage.setItem('acceso_concedido', 'true');
-                document.getElementById('login-overlay').style.display = 'none';
-                errorMsg.style.display = 'none';
-            } else {
-                errorMsg.style.display = 'block';
-                document.getElementById('clave-input').value = '';
-                document.getElementById('clave-input').focus();
-            }
+                card.querySelector('input').addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') consultarServicio(s.id);
+                });
+            });
         }
 
-        // Permitir presionar "Enter" para entrar
-        function evaluarTecla(e) {
-            if (e.key === 'Enter') {
-                validarClave();
-            }
-        }
+        async function consultarServicio(id) {
+            const input = document.getElementById('correo-' + id);
+            const btn = document.getElementById('btn-' + id);
+            const resultado = document.getElementById('resultado-' + id);
+            const correo = input.value.trim().toLowerCase();
 
-        async function obtenerCorreos() {
-            // Verificar si tiene acceso
-            if (sessionStorage.getItem('acceso_concedido') !== 'true') {
-                alert("Debes ingresar la contraseña correcta.");
-                location.reload();
+            if (!REGEX_CORREO.test(correo)) {
+                resultado.innerHTML = "<p style='color:#ff4d4d; margin:0;'>Escribe un correo válido.</p>";
+                input.focus();
                 return;
             }
 
-            const btn = document.getElementById('btn');
-            const lista = document.getElementById('lista');
-
             btn.disabled = true;
             btn.innerText = "BUSCANDO...";
-            lista.innerHTML = "<div class='spinner'></div><p style='text-align:center;'>Consultando Gmail...</p>";
+            resultado.innerHTML = "<div class='spinner'></div><p style='text-align:center;'>Consultando Gmail...</p>";
 
             try {
-                const response = await fetch('/api/emails');
+                const response = await fetch('/api/emails?servicio=' + id + '&correo=' + encodeURIComponent(correo));
                 const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Error');
 
-                lista.innerHTML = "";
-                btn.disabled = false;
-                btn.innerText = "BUSCAR CÓDIGOS RECIENTES";
-
+                resultado.innerHTML = "";
                 if (data.emails && data.emails.length > 0) {
                     data.emails.forEach(email => {
                         const div = document.createElement('div');
@@ -182,17 +140,21 @@
                             <div style="font-weight:bold; margin-bottom:10px;">${email.subject}</div>
                             <div class="email-body">${email.html}</div>
                         `;
-                        lista.appendChild(div);
+                        resultado.appendChild(div);
                     });
                 } else {
-                    lista.innerHTML = "<p style='text-align:center; color:#888;'>No hay códigos nuevos (últimos 15 min).</p>";
+                    resultado.innerHTML = "<p style='text-align:center; color:#888; margin:0;'>No hay códigos recientes para este correo.</p>";
                 }
             } catch (e) {
+                resultado.innerHTML = "<p style='color:red; text-align:center; margin:0;'>" + (e.message === 'Error' ? 'Error de conexión.' : e.message) + "</p>";
+            } finally {
                 btn.disabled = false;
-                btn.innerText = "ERROR - REINTENTAR";
-                lista.innerHTML = "<p style='color:red; text-align:center;'>Error de conexión.</p>";
+                btn.innerText = "CONSULTAR CÓDIGO";
             }
         }
+
+        crearTarjetas();
+
     </script>
 </body>
 </html>
