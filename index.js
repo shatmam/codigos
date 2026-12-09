@@ -47,16 +47,30 @@ app.get("/api/emails", async (req, res) => {
 
         // Búsqueda general: últimos 15 de cada servicio. Consulta por correo: últimos 5.
         const limite = correoFiltro ? 5 : 15;
-        const buscarSeqs = async (texto) => {
-            const criterio = correoFiltro ? { from: texto, to: correoFiltro } : { from: texto };
-            return ((await client.search(criterio)) || []).slice(-limite);
-        };
 
-        const netflixSeqs = (!servicio || servicio === "netflix") ? await buscarSeqs("netflix") : [];
-        const disneySeqs = (!servicio || servicio === "disney") ? await buscarSeqs("disney") : [];
-        const hboSeqs = (!servicio || servicio === "hbo")
-            ? [...new Set([...(await buscarSeqs("hbomax")), ...(await buscarSeqs("max.com"))])].sort((a, b) => a - b).slice(-limite)
-            : [];
+        // Revisamos los últimos 200 correos de la bandeja y filtramos aquí por remitente
+        // (la búsqueda por remitente de Gmail va por palabras completas y puede dejar correos fuera)
+        const recientes = [];
+        const total = client.mailbox.exists;
+        if (total > 0) {
+            const desde = Math.max(1, total - 199);
+            for await (let m of client.fetch(`${desde}:*`, { envelope: true })) {
+                recientes.push({
+                    seq: m.seq,
+                    from: ((m.envelope.from && m.envelope.from[0] && m.envelope.from[0].address) || "").toLowerCase(),
+                    to: (m.envelope.to || []).map(t => (t.address || "").toLowerCase().trim())
+                });
+            }
+        }
+
+        const buscarSeqs = (patrones) => recientes
+            .filter(r => patrones.some(p => r.from.includes(p)) && (!correoFiltro || r.to.includes(correoFiltro)))
+            .map(r => r.seq)
+            .slice(-limite);
+
+        const netflixSeqs = (!servicio || servicio === "netflix") ? buscarSeqs(["netflix"]) : [];
+        const disneySeqs = (!servicio || servicio === "disney") ? buscarSeqs(["disney"]) : [];
+        const hboSeqs = (!servicio || servicio === "hbo") ? buscarSeqs(["hbomax", "max.com", "hbo"]) : [];
 
         // Unimos todo y dejamos los más recientes primero
         let list = [...new Set([...netflixSeqs, ...disneySeqs, ...hboSeqs])].sort((a, b) => b - a);
@@ -83,10 +97,13 @@ app.get("/api/emails", async (req, res) => {
             // ¿Trae un código de 6 dígitos?
             const tieneCodigo6 = /(^|\D)\d{6}(\D|$)/.test(parsed.text || subject);
 
+            // Disney / HBO Max: un correo con código de 6 dígitos y asunto de código no se bloquea por la palabra "cuenta"
+            const esCodigoVerificacionOtros = (esDisney || esHBO) && tieneCodigo6 && (subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode"));
+
             // Los códigos de inicio de sesión ("Tu código de inicio de sesión...") sí deben pasar
             const esCodigoInicioSesion = (subject.includes("código") || subject.includes("codigo")) && (subject.includes("sesión") || subject.includes("sesion"));
 
-            const esCorreoDeCambio = subject.includes("cambio") || subject.includes("cuenta") || subject.includes("contraseña") || subject.includes("password") || (subject.includes("sesión") && !esCodigoInicioSesion) || contenido.includes("cambiar la información") || contenido.includes("restablecer tu contraseña");
+            const esCorreoDeCambio = subject.includes("cambio") || (subject.includes("cuenta") && !esCodigoVerificacionOtros) || subject.includes("contraseña") || subject.includes("password") || (subject.includes("sesión") && !esCodigoInicioSesion) || contenido.includes("cambiar la información") || contenido.includes("restablecer tu contraseña");
 
             // Netflix: lo que ya pasaba + correos con código de 6 dígitos
             const esAccesoUtilNetflix = subject.includes("código") || subject.includes("codigo") || subject.includes("temporal") || subject.includes("hogar") || subject.includes("viaje") || tieneCodigo6;
@@ -95,6 +112,8 @@ app.get("/api/emails", async (req, res) => {
             const esAccesoUtilOtros = tieneCodigo6 || subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode");
 
             const esAccesoUtil = (esNetflix && esAccesoUtilNetflix) || ((esDisney || esHBO) && esAccesoUtilOtros);
+
+            console.log(`[REVISADO] de: ${remitente} | asunto: ${msg.envelope.subject} | pasa: ${esAccesoUtil && !esCorreoDeCambio} (util: ${esAccesoUtil}, cambio: ${esCorreoDeCambio})`);
 
             if (esAccesoUtil && !esCorreoDeCambio) {
                 const correoDestino = (destinatarios[0] || "");
