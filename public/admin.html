@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Administración - Panel de Códigos</title>
+    <style>
+        body { font-family: sans-serif; background-color: #141414; color: white; padding: 20px; margin: 0; }
+        .container { max-width: 720px; margin: auto; }
+        h1 { text-align: center; }
+        h2 { color: #e50914; margin-top: 0; }
+        .caja { background: #1f1f1f; padding: 20px; border-radius: 10px; margin-bottom: 20px; }
+        input, textarea {
+            width: 100%; padding: 10px; margin: 6px 0 12px; border: 1px solid #444; border-radius: 5px;
+            background: #111; color: white; font-size: 15px; box-sizing: border-box; font-family: inherit;
+        }
+        label { font-size: 13px; color: #aaa; }
+        button {
+            background-color: #e50914; color: white; border: none; padding: 10px 16px;
+            font-size: 14px; font-weight: bold; border-radius: 5px; cursor: pointer;
+        }
+        button:hover { filter: brightness(1.15); }
+        button.sec { background-color: #444; }
+        button.ok { background-color: #1f9d55; }
+        .cliente { background: #2a2a2a; padding: 15px; border-radius: 8px; margin-bottom: 12px; border-left: 5px solid #1f9d55; }
+        .cliente.inactivo { border-left-color: #888; opacity: 0.75; }
+        .cliente .cab { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+        .cliente .tel { color: #00df81; font-weight: bold; }
+        .estado { font-size: 12px; padding: 3px 8px; border-radius: 10px; background: #1f9d55; }
+        .inactivo .estado { background: #666; }
+        .acciones { display: flex; gap: 8px; flex-wrap: wrap; }
+        #msg { min-height: 20px; margin-bottom: 10px; font-size: 14px; }
+        .err { color: #ff4d4d; } .bien { color: #00df81; }
+        .ayuda { font-size: 12px; color: #888; margin-top: -6px; margin-bottom: 12px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>ADMINISTRACIÓN</h1>
+
+    <div class="caja" id="caja-clave">
+        <h2>Clave de administrador</h2>
+        <input type="password" id="clave" placeholder="Clave..." autocomplete="off">
+        <button onclick="entrar()">ENTRAR</button>
+    </div>
+
+    <div id="zona-admin" style="display:none;">
+        <div id="msg"></div>
+
+        <div class="caja">
+            <h2>Autorizar un número</h2>
+            <label>Nombre del cliente</label>
+            <input type="text" id="nuevo-nombre" maxlength="60" placeholder="Ej: Juan Pérez">
+            <label>Teléfono (10 dígitos)</label>
+            <input type="tel" id="nuevo-tel" placeholder="Ej: 8091234567">
+            <label>Cuentas que puede consultar (correos separados por coma)</label>
+            <textarea id="nuevo-correos" rows="2" placeholder="cuenta1@correo.com, cuenta2@correo.com"></textarea>
+            <div class="ayuda">Si lo dejas vacío, el cliente podrá consultar cualquier correo. Lo recomendado es asignarle solo sus cuentas.</div>
+            <button class="ok" onclick="agregar()">AUTORIZAR</button>
+        </div>
+
+        <div class="caja">
+            <h2>Clientes autorizados (<span id="total">0</span>)</h2>
+            <div id="lista"></div>
+        </div>
+
+        <p style="text-align:center;"><a href="#" style="color:#aaa;" onclick="salir(); return false;">Salir</a></p>
+    </div>
+</div>
+
+<script>
+    let clave = sessionStorage.getItem('admin_clave') || '';
+
+    function mensaje(texto, ok) {
+        const m = document.getElementById('msg');
+        m.className = ok ? 'bien' : 'err';
+        m.textContent = texto || '';
+    }
+
+    async function api(metodo, url, cuerpo) {
+        const opciones = { method: metodo, headers: { 'x-admin-key': clave } };
+        if (cuerpo) {
+            opciones.headers['Content-Type'] = 'application/json';
+            opciones.body = JSON.stringify(cuerpo);
+        }
+        const r = await fetch(url, opciones);
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'Error');
+        return data;
+    }
+
+    async function entrar() {
+        clave = document.getElementById('clave').value;
+        try {
+            await cargar();
+            sessionStorage.setItem('admin_clave', clave);
+            document.getElementById('caja-clave').style.display = 'none';
+            document.getElementById('zona-admin').style.display = 'block';
+        } catch (e) {
+            clave = '';
+            alert(e.message === 'Failed to fetch' ? 'Error de conexión.' : e.message);
+        }
+    }
+
+    function salir() {
+        sessionStorage.removeItem('admin_clave');
+        location.reload();
+    }
+
+    async function cargar() {
+        const data = await api('GET', '/api/admin/clientes');
+        pintar(data.clientes);
+    }
+
+    function pintar(clientes) {
+        const lista = document.getElementById('lista');
+        lista.innerHTML = '';
+        document.getElementById('total').textContent = clientes.length;
+
+        if (!clientes.length) {
+            const p = document.createElement('p');
+            p.style.color = '#888';
+            p.textContent = 'Todavía no hay clientes autorizados.';
+            lista.appendChild(p);
+            return;
+        }
+
+        clientes.forEach(c => {
+            const div = document.createElement('div');
+            div.className = 'cliente' + (c.activo ? '' : ' inactivo');
+
+            const cab = document.createElement('div');
+            cab.className = 'cab';
+            const nombre = document.createElement('strong');
+            nombre.textContent = c.nombre;
+            const tel = document.createElement('span');
+            tel.className = 'tel';
+            tel.textContent = c.telefono;
+            const estado = document.createElement('span');
+            estado.className = 'estado';
+            estado.textContent = c.activo ? 'AUTORIZADO' : 'SUSPENDIDO';
+            cab.append(nombre, tel, estado);
+
+            const label = document.createElement('label');
+            label.textContent = 'Cuentas asignadas (vacío = cualquier correo)';
+            const correos = document.createElement('textarea');
+            correos.rows = 2;
+            correos.value = (c.correos || []).join(', ');
+
+            const acciones = document.createElement('div');
+            acciones.className = 'acciones';
+
+            const guardar = document.createElement('button');
+            guardar.className = 'ok';
+            guardar.textContent = 'GUARDAR CUENTAS';
+            guardar.onclick = () => actualizar(c.telefono, { correos: correos.value }, 'Cuentas guardadas.');
+
+            const alternar = document.createElement('button');
+            alternar.className = 'sec';
+            alternar.textContent = c.activo ? 'SUSPENDER' : 'REACTIVAR';
+            alternar.onclick = () => actualizar(c.telefono, { activo: !c.activo }, c.activo ? 'Número suspendido.' : 'Número reactivado.');
+
+            const borrar = document.createElement('button');
+            borrar.textContent = 'ELIMINAR';
+            borrar.onclick = async () => {
+                if (!confirm('¿Eliminar a ' + c.nombre + ' (' + c.telefono + ')?')) return;
+                try {
+                    await api('DELETE', '/api/admin/clientes/' + c.telefono);
+                    mensaje('Cliente eliminado.', true);
+                    await cargar();
+                } catch (e) { mensaje(e.message, false); }
+            };
+
+            acciones.append(guardar, alternar, borrar);
+            div.append(cab, label, correos, acciones);
+            lista.appendChild(div);
+        });
+    }
+
+    async function actualizar(tel, cambios, texto) {
+        try {
+            await api('PUT', '/api/admin/clientes/' + tel, cambios);
+            mensaje(texto, true);
+            await cargar();
+        } catch (e) { mensaje(e.message, false); }
+    }
+
+    async function agregar() {
+        const nombre = document.getElementById('nuevo-nombre').value;
+        const telefono = document.getElementById('nuevo-tel').value;
+        const correos = document.getElementById('nuevo-correos').value;
+        try {
+            await api('POST', '/api/admin/clientes', { nombre, telefono, correos });
+            mensaje('Número autorizado.', true);
+            document.getElementById('nuevo-nombre').value = '';
+            document.getElementById('nuevo-tel').value = '';
+            document.getElementById('nuevo-correos').value = '';
+            await cargar();
+        } catch (e) { mensaje(e.message, false); }
+    }
+
+    document.getElementById('clave').addEventListener('keydown', (e) => { if (e.key === 'Enter') entrar(); });
+
+    // Si ya había entrado en esta pestaña
+    if (clave) {
+        cargar().then(() => {
+            document.getElementById('caja-clave').style.display = 'none';
+            document.getElementById('zona-admin').style.display = 'block';
+        }).catch(() => { sessionStorage.removeItem('admin_clave'); clave = ''; });
+    }
+</script>
+</body>
+</html>
