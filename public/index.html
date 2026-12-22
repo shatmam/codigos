@@ -7,13 +7,6 @@
     <style>
         body { font-family: sans-serif; background-color: #141414; color: white; padding: 20px; text-align: center; margin: 0; }
         .container { max-width: 600px; margin: auto; }
-        
-        #container-publicidad-top { 
-            margin-bottom: 20px; 
-            min-height: 50px; 
-            width: 100%;
-            overflow: hidden;
-        }
 
         button { 
             background-color: #e50914; color: white; border: none; padding: 15px 25px; 
@@ -22,7 +15,7 @@
         }
         button:hover { background-color: #f40612; }
         button:disabled { background-color: #555; cursor: not-allowed; }
-        
+
         .email-card { 
             background: #2f2f2f; padding: 15px; border-radius: 8px; margin-bottom: 15px; 
             border-left: 5px solid #e50914;
@@ -34,6 +27,22 @@
         .email-info { font-size: 12px; color: #aaa; margin-bottom: 8px; }
         .email-to { color: #00df81; font-weight: bold; margin-bottom: 10px; display: block; }
         .email-body { background: white; color: black; padding: 10px; border-radius: 4px; overflow: auto; }
+
+        /* Acceso por teléfono */
+        .login-card {
+            background: #222; padding: 30px; border-radius: 10px; margin-top: 30px;
+            box-shadow: 0 0 15px rgba(229, 9, 20, 0.4);
+        }
+        .login-card h2 { margin-top: 0; color: #e50914; }
+        .login-card p { font-size: 14px; color: #ccc; }
+        .login-card input[type="tel"] {
+            width: 100%; padding: 12px; margin: 15px 0; border: 1px solid #444; border-radius: 5px;
+            background: #111; color: white; font-size: 18px; box-sizing: border-box; text-align: center;
+        }
+        .error-msg { color: #ff4d4d; font-size: 14px; margin-top: 12px; min-height: 18px; }
+
+        .barra { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; font-size: 14px; color: #ccc; }
+        .barra a { color: #aaa; }
 
         /* Tarjetas por servicio */
         .servicio-card {
@@ -68,17 +77,33 @@
 </head>
 <body>
 
-    <!-- Contenido Principal -->
     <div class="container">
         <h1>SISTEMA DE CÓDIGOS</h1>
 
-        <!-- Tarjetas por servicio (se generan abajo en el script) -->
-        <div id="tarjetas"></div>
+        <!-- Acceso por número de teléfono -->
+        <div id="vista-login" class="login-card">
+            <h2>Acceso de clientes</h2>
+            <p>Ingresa tu número de teléfono para continuar:</p>
+            <input type="tel" id="telefono" placeholder="Ej: 8091234567" autocomplete="tel">
+            <button id="btn-login" onclick="iniciarSesion()">ENTRAR</button>
+            <div id="login-error" class="error-msg"></div>
+        </div>
 
+        <!-- Panel con las tarjetas (solo se muestra con sesión válida) -->
+        <div id="vista-panel" style="display:none;">
+            <div class="barra">
+                <span id="saludo"></span>
+                <a href="#" onclick="cerrarSesion(); return false;">Cerrar sesión</a>
+            </div>
+            <datalist id="correos-cliente"></datalist>
+            <div id="tarjetas"></div>
+        </div>
     </div>
 
     <script>
-        // ===== Tarjetas por servicio =====
+        const CLAVE_TOKEN = 'panel_token';
+        const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
         const SERVICIOS = [
             { id: 'netflix', nombre: 'Netflix',  color: '#e50914' },
             { id: 'disney',  nombre: 'Disney+',  color: '#2f6bff' },
@@ -86,8 +111,86 @@
             { id: 'prime',   nombre: 'Prime Video', color: '#00a8e1' }
         ];
 
-        const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        // ===== Sesión =====
+        function obtenerToken() { return localStorage.getItem(CLAVE_TOKEN) || ''; }
 
+        async function iniciarSesion() {
+            const input = document.getElementById('telefono');
+            const btn = document.getElementById('btn-login');
+            const error = document.getElementById('login-error');
+            const telefono = input.value.replace(/\D/g, '');
+
+            if (telefono.length < 10) {
+                error.innerText = "Escribe tu número de 10 dígitos.";
+                input.focus();
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerText = "VERIFICANDO...";
+            error.innerText = "";
+
+            try {
+                const response = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ telefono })
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Error');
+
+                localStorage.setItem(CLAVE_TOKEN, data.token);
+                mostrarPanel(data.nombre, data.correos);
+            } catch (e) {
+                error.innerText = (e.message === 'Error' || e.message === 'Failed to fetch') ? 'Error de conexión.' : e.message;
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "ENTRAR";
+            }
+        }
+
+        function cerrarSesion(mensaje) {
+            localStorage.removeItem(CLAVE_TOKEN);
+            document.getElementById('vista-panel').style.display = 'none';
+            document.getElementById('vista-login').style.display = 'block';
+            document.getElementById('telefono').value = '';
+            document.getElementById('login-error').innerText = mensaje || '';
+        }
+
+        let tarjetasCreadas = false;
+        function mostrarPanel(nombre, correos) {
+            document.getElementById('vista-login').style.display = 'none';
+            document.getElementById('vista-panel').style.display = 'block';
+            document.getElementById('saludo').innerText = nombre ? 'Hola, ' + nombre : '';
+
+            const lista = document.getElementById('correos-cliente');
+            lista.innerHTML = '';
+            (correos || []).forEach(c => {
+                const op = document.createElement('option');
+                op.value = c;
+                lista.appendChild(op);
+            });
+
+            if (!tarjetasCreadas) { crearTarjetas(); tarjetasCreadas = true; }
+        }
+
+        async function revisarSesion() {
+            if (!obtenerToken()) return;
+            try {
+                const response = await fetch('/api/me', { headers: { 'Authorization': 'Bearer ' + obtenerToken() } });
+                if (!response.ok) throw new Error();
+                const data = await response.json();
+                mostrarPanel(data.nombre, data.correos);
+            } catch (e) {
+                cerrarSesion();
+            }
+        }
+
+        document.getElementById('telefono').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') iniciarSesion();
+        });
+
+        // ===== Tarjetas por servicio =====
         function crearTarjetas() {
             const cont = document.getElementById('tarjetas');
             SERVICIOS.forEach(s => {
@@ -97,7 +200,7 @@
                 card.innerHTML = `
                     <h2>${s.nombre}</h2>
                     <p class="desc">Escribe el correo de la cuenta para consultar su código.</p>
-                    <input type="email" id="correo-${s.id}" placeholder="correo@ejemplo.com" autocomplete="off">
+                    <input type="email" id="correo-${s.id}" list="correos-cliente" placeholder="correo@ejemplo.com" autocomplete="off">
                     <button id="btn-${s.id}" onclick="consultarServicio('${s.id}')">CONSULTAR CÓDIGO</button>
                     <div class="resultado" id="resultado-${s.id}"></div>
                 `;
@@ -126,8 +229,15 @@
             resultado.innerHTML = "<div class='spinner'></div><p style='text-align:center;'>Consultando Gmail...</p>";
 
             try {
-                const response = await fetch('/api/emails?servicio=' + id + '&correo=' + encodeURIComponent(correo));
+                const response = await fetch('/api/emails?servicio=' + id + '&correo=' + encodeURIComponent(correo), {
+                    headers: { 'Authorization': 'Bearer ' + obtenerToken() }
+                });
                 const data = await response.json();
+
+                if (response.status === 401) {
+                    cerrarSesion('Tu sesión terminó o tu número ya no está autorizado.');
+                    return;
+                }
                 if (!response.ok) throw new Error(data.error || 'Error');
 
                 resultado.innerHTML = "";
@@ -147,15 +257,14 @@
                     resultado.innerHTML = "<p style='text-align:center; color:#888; margin:0;'>No hay códigos recientes para este correo.</p>";
                 }
             } catch (e) {
-                resultado.innerHTML = "<p style='color:red; text-align:center; margin:0;'>" + (e.message === 'Error' ? 'Error de conexión.' : e.message) + "</p>";
+                resultado.innerHTML = "<p style='color:red; text-align:center; margin:0;'>" + ((e.message === 'Error' || e.message === 'Failed to fetch') ? 'Error de conexión.' : e.message) + "</p>";
             } finally {
                 btn.disabled = false;
                 btn.innerText = "CONSULTAR CÓDIGO";
             }
         }
 
-        crearTarjetas();
-
+        revisarSesion();
     </script>
 </body>
 </html>
