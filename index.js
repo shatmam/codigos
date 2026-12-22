@@ -1,36 +1,223 @@
 require('dotenv').config();
 const express = require("express");
 const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
 const { ImapFlow } = require("imapflow");
 const { simpleParser } = require('mailparser');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "10kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 // ================= CONFIGURACIÓN =================
 const EMAIL_USER = process.env.EMAIL_USER; 
 const EMAIL_PASS = process.env.EMAIL_PASS; 
+const ADMIN_KEY = process.env.ADMIN_KEY;   // clave para el panel de administración (/admin.html)
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "data", "clientes.json");
+const DURACION_SESION_MS = 24 * 60 * 60 * 1000; // 24 horas
+
+let TOKEN_SECRET = process.env.TOKEN_SECRET;
+if (!TOKEN_SECRET) {
+    TOKEN_SECRET = crypto.randomBytes(32).toString("hex");
+    console.log("⚠️ Falta TOKEN_SECRET en el .env: las sesiones se cerrarán cada vez que se reinicie el servidor.");
+}
+if (!ADMIN_KEY) console.log("⚠️ Falta ADMIN_KEY en el .env: el panel de administración está desactivado.");
 
 const SERVICIOS_VALIDOS = ["netflix", "disney", "hbo", "prime"];
 const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Uso:
-//   /api/emails                                  -> búsqueda general (como antes)
-//   /api/emails?servicio=netflix&correo=a@b.com  -> solo ese servicio y solo ese correo
-app.get("/api/emails", async (req, res) => {
+// ================= CLIENTES AUTORIZADOS =================
+// Cada cliente: { telefono (10 dígitos), nombre, correos: [cuentas asignadas], activo, creado }
+// Si "correos" está vacío, el cliente puede consultar cualquier correo.
+let clientes = [];
+
+function cargarClientes() {
+    try { clientes = JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); }
+    catch (e) { clientes = []; }
+}
+
+function guardarClientes() {
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    const tmp = DATA_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(clientes, null, 2));
+    fs.renameSync(tmp, DATA_FILE);
+}
+
+function normalizarTel(t) {
+    const d = (t || "").toString().replace(/\D/g, "");
+    return d.length > 10 ? d.slice(-10) : d;
+}
+
+// Devuelve la lista de correos limpia, o null si alguno no es válido
+function limpiarCorreos(lista) {
+    const arr = Array.isArray(lista) ? lista : (lista || "").toString().split(/[,\s;]+/);
+    const limpios = [...new Set(arr.map(c => (c || "").toString().toLowerCase().trim()).filter(Boolean))];
+    if (limpios.length > 20 || limpios.some(c => c.length > 254 || !REGEX_CORREO.test(c))) return null;
+    return limpios;
+}
+
+// ================= SESIONES (tokens firmados) =================
+function firmarToken(payload) {
+    const datos = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const firma = crypto.createHmac("sha256", TOKEN_SECRET).update(datos).digest("base64url");
+    return `${datos}.${firma}`;
+}
+
+function verificarToken(token) {
+    if (!token || typeof token !== "string") return null;
+    const [datos, firma] = token.split(".");
+    if (!datos || !firma) return null;
+    const esperada = crypto.createHmac("sha256", TOKEN_SECRET).update(datos).digest("base64url");
+    const a = Buffer.from(firma), b = Buffer.from(esperada);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+        const p = JSON.parse(Buffer.from(datos, "base64url").toString());
+        if (!p.exp || p.exp < Date.now()) return null;
+        return p;
+    } catch (e) { return null; }
+}
+
+// ================= LÍMITES DE INTENTOS =================
+const fallos = new Map();
+function bloqueado(clave) {
+    const ahora = Date.now();
+    const reg = (fallos.get(clave) || []).filter(t => ahora - t < 15 * 60 * 1000);
+    fallos.set(clave, reg);
+    return reg.length >= 10;
+}
+function registrarFallo(clave) {
+    const reg = fallos.get(clave) || [];
+    reg.push(Date.now());
+    fallos.set(clave, reg);
+}
+
+const peticiones = new Map();
+function permitirPeticion(clave, max, ventanaMs) {
+    const ahora = Date.now();
+    const reg = (peticiones.get(clave) || []).filter(t => ahora - t < ventanaMs);
+    if (reg.length >= max) { peticiones.set(clave, reg); return false; }
+    reg.push(ahora);
+    peticiones.set(clave, reg);
+    return true;
+}
+
+// ================= MIDDLEWARES =================
+function requireCliente(req, res, next) {
+    const auth = req.headers.authorization || "";
+    const payload = verificarToken(auth.startsWith("Bearer ") ? auth.slice(7) : "");
+    if (!payload) return res.status(401).json({ error: "Sesión no válida" });
+    // Se revisa en cada consulta: si lo desactivas o borras, pierde el acceso al instante
+    const cliente = clientes.find(c => c.telefono === payload.tel);
+    if (!cliente || !cliente.activo) return res.status(401).json({ error: "Número no autorizado" });
+    req.cliente = cliente;
+    next();
+}
+
+function requireAdmin(req, res, next) {
+    if (!ADMIN_KEY) return res.status(503).json({ error: "Administración desactivada (falta ADMIN_KEY)" });
+    const clave = "admin:" + req.ip;
+    if (bloqueado(clave)) return res.status(429).json({ error: "Demasiados intentos. Intenta más tarde." });
+    const enviada = (req.headers["x-admin-key"] || "").toString();
+    const a = crypto.createHash("sha256").update(enviada).digest();
+    const b = crypto.createHash("sha256").update(ADMIN_KEY).digest();
+    if (!crypto.timingSafeEqual(a, b)) {
+        registrarFallo(clave);
+        return res.status(401).json({ error: "Clave incorrecta" });
+    }
+    next();
+}
+
+// ================= LOGIN DE CLIENTES (por teléfono) =================
+app.post("/api/login", (req, res) => {
+    const clave = "login:" + req.ip;
+    if (bloqueado(clave)) return res.status(429).json({ error: "Demasiados intentos. Intenta más tarde." });
+
+    const tel = normalizarTel(req.body && req.body.telefono);
+    const cliente = tel.length === 10 ? clientes.find(c => c.telefono === tel && c.activo) : null;
+    if (!cliente) {
+        registrarFallo(clave);
+        return res.status(401).json({ error: "Este número no está autorizado. Contacta al administrador." });
+    }
+    const token = firmarToken({ tel: cliente.telefono, exp: Date.now() + DURACION_SESION_MS });
+    res.json({ token, nombre: cliente.nombre, correos: cliente.correos });
+});
+
+app.get("/api/me", requireCliente, (req, res) => {
+    res.json({ nombre: req.cliente.nombre, correos: req.cliente.correos });
+});
+
+// ================= ADMINISTRACIÓN DE CLIENTES =================
+app.get("/api/admin/clientes", requireAdmin, (req, res) => {
+    res.json({ clientes });
+});
+
+app.post("/api/admin/clientes", requireAdmin, (req, res) => {
+    const tel = normalizarTel(req.body.telefono);
+    const nombre = (req.body.nombre || "").toString().trim().slice(0, 60);
+    const correos = limpiarCorreos(req.body.correos);
+    if (tel.length !== 10) return res.status(400).json({ error: "Teléfono no válido (deben ser 10 dígitos)" });
+    if (!nombre) return res.status(400).json({ error: "Falta el nombre" });
+    if (!correos) return res.status(400).json({ error: "Alguno de los correos no es válido" });
+    if (clientes.some(c => c.telefono === tel)) return res.status(409).json({ error: "Ese número ya está registrado" });
+
+    const nuevo = { telefono: tel, nombre, correos, activo: true, creado: new Date().toISOString() };
+    clientes.push(nuevo);
+    guardarClientes();
+    res.json(nuevo);
+});
+
+app.put("/api/admin/clientes/:telefono", requireAdmin, (req, res) => {
+    const cliente = clientes.find(c => c.telefono === normalizarTel(req.params.telefono));
+    if (!cliente) return res.status(404).json({ error: "No existe ese número" });
+
+    if (req.body.nombre !== undefined) {
+        const nombre = req.body.nombre.toString().trim().slice(0, 60);
+        if (!nombre) return res.status(400).json({ error: "Falta el nombre" });
+        cliente.nombre = nombre;
+    }
+    if (req.body.correos !== undefined) {
+        const correos = limpiarCorreos(req.body.correos);
+        if (!correos) return res.status(400).json({ error: "Alguno de los correos no es válido" });
+        cliente.correos = correos;
+    }
+    if (typeof req.body.activo === "boolean") cliente.activo = req.body.activo;
+
+    guardarClientes();
+    res.json(cliente);
+});
+
+app.delete("/api/admin/clientes/:telefono", requireAdmin, (req, res) => {
+    const tel = normalizarTel(req.params.telefono);
+    const antes = clientes.length;
+    clientes = clientes.filter(c => c.telefono !== tel);
+    if (clientes.length === antes) return res.status(404).json({ error: "No existe ese número" });
+    guardarClientes();
+    res.json({ ok: true });
+});
+
+// ================= CONSULTA DE CÓDIGOS =================
+// Uso: /api/emails?servicio=netflix|disney|hbo|prime&correo=cuenta@correo.com  (requiere sesión)
+app.get("/api/emails", requireCliente, async (req, res) => {
+    if (!permitirPeticion("emails:" + req.cliente.telefono, 20, 60 * 1000)) {
+        return res.status(429).json({ error: "Demasiadas consultas. Espera un momento." });
+    }
+
     const servicio = (req.query.servicio || "").toString().toLowerCase().trim();
     const correoFiltro = (req.query.correo || "").toString().toLowerCase().trim();
 
-    if (servicio && !SERVICIOS_VALIDOS.includes(servicio)) {
+    if (!SERVICIOS_VALIDOS.includes(servicio)) {
         return res.status(400).json({ error: "Servicio no válido" });
     }
-    if (correoFiltro && (correoFiltro.length > 254 || !REGEX_CORREO.test(correoFiltro))) {
+    if (!correoFiltro || correoFiltro.length > 254 || !REGEX_CORREO.test(correoFiltro)) {
         return res.status(400).json({ error: "Correo no válido" });
     }
-    if (servicio && !correoFiltro) {
-        return res.status(400).json({ error: "Falta el correo de la cuenta" });
+    // Si el cliente tiene cuentas asignadas, solo puede consultar esas
+    if (req.cliente.correos.length > 0 && !req.cliente.correos.includes(correoFiltro)) {
+        return res.status(403).json({ error: "Ese correo no está asignado a tu número" });
     }
 
     const client = new ImapFlow({
@@ -149,4 +336,5 @@ app.get("/api/emails", async (req, res) => {
     }
 });
 
+cargarClientes();
 app.listen(PORT, '0.0.0.0', () => { console.log("🚀 Monitor de Diagnóstico activo"); });
