@@ -13,7 +13,7 @@ app.use(express.static(path.join(__dirname, "public")));
 const EMAIL_USER = process.env.EMAIL_USER; 
 const EMAIL_PASS = process.env.EMAIL_PASS; 
 
-const SERVICIOS_VALIDOS = ["netflix", "disney", "hbo"];
+const SERVICIOS_VALIDOS = ["netflix", "disney", "hbo", "prime"];
 const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Uso:
@@ -71,9 +71,10 @@ app.get("/api/emails", async (req, res) => {
         const netflixSeqs = (!servicio || servicio === "netflix") ? buscarSeqs(["netflix"]) : [];
         const disneySeqs = (!servicio || servicio === "disney") ? buscarSeqs(["disney"]) : [];
         const hboSeqs = (!servicio || servicio === "hbo") ? buscarSeqs(["hbomax", "max.com", "hbo"]) : [];
+        const primeSeqs = (!servicio || servicio === "prime") ? buscarSeqs(["amazon", "primevideo"]) : [];
 
         // Unimos todo y dejamos los más recientes primero
-        let list = [...new Set([...netflixSeqs, ...disneySeqs, ...hboSeqs])].sort((a, b) => b - a);
+        let list = [...new Set([...netflixSeqs, ...disneySeqs, ...hboSeqs, ...primeSeqs])].sort((a, b) => b - a);
         console.log(`Correos encontrados: ${list.length}`);
 
         for (let seq of list) {
@@ -93,13 +94,14 @@ app.get("/api/emails", async (req, res) => {
             const esNetflix = remitente.includes("netflix");
             const esDisney = remitente.includes("disney");
             const esHBO = remitente.includes("hbomax") || remitente.includes("max.com") || remitente.includes("hbo");
+            const esPrime = remitente.includes("amazon") || remitente.includes("primevideo");
 
             // ¿Trae un código de 6 dígitos?
             const tieneCodigo6 = /(^|\D)\d{6}(\D|$)/.test(parsed.text || subject);
 
             // Correos con código de 6 dígitos y asunto de código/verificación (Netflix, Disney, HBO Max):
             // pasan aunque hablen de "cambio" o "cuenta". Los de contraseña siguen bloqueados.
-            const esCodigoVerificacion = (esNetflix || esDisney || esHBO) && tieneCodigo6 && (subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode"));
+            const esCodigoVerificacion = (esNetflix || esDisney || esHBO || esPrime) && tieneCodigo6 && (subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode") || subject.includes("otp"));
 
             // Los códigos de inicio de sesión ("Tu código de inicio de sesión...") sí deben pasar
             const esCodigoInicioSesion = (subject.includes("código") || subject.includes("codigo")) && (subject.includes("sesión") || subject.includes("sesion"));
@@ -113,7 +115,13 @@ app.get("/api/emails", async (req, res) => {
             // Disney y HBO Max: correos con código de verificación / acceso
             const esAccesoUtilOtros = tieneCodigo6 || subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode");
 
-            const esAccesoUtil = (esNetflix && esAccesoUtilNetflix) || ((esDisney || esHBO) && esAccesoUtilOtros);
+            // Prime Video (Amazon): solo correos con código de 6 dígitos y mención de código / verificación / OTP
+            const esAccesoUtilPrime = tieneCodigo6 && (
+                subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("otp") ||
+                contenido.includes("código") || contenido.includes("codigo") || contenido.includes("otp") || contenido.includes("verific")
+            );
+
+            const esAccesoUtil = (esNetflix && esAccesoUtilNetflix) || ((esDisney || esHBO) && esAccesoUtilOtros) || (esPrime && esAccesoUtilPrime);
 
             console.log(`[REVISADO] de: ${remitente} | asunto: ${msg.envelope.subject} | pasa: ${esAccesoUtil && !esCorreoDeCambio} (util: ${esAccesoUtil}, cambio: ${esCorreoDeCambio})`);
 
