@@ -86,8 +86,10 @@ app.get("/api/emails", async (req, res) => {
 
             let subject = (msg.envelope.subject || "").toLowerCase();
             let parsed = await simpleParser(msg.source);
-            let contenido = (parsed.text || "").toLowerCase();
             let htmlOriginal = parsed.html || parsed.textAsHtml || "";
+            // Texto plano del correo; si solo viene en HTML, se le quitan las etiquetas
+            let textoPlano = parsed.text || htmlOriginal.replace(/<style[\s\S]*?<\/style>|<[^>]+>/gi, " ");
+            let contenido = textoPlano.toLowerCase();
 
             // Identificar de qué servicio viene el correo
             const remitente = ((msg.envelope.from && msg.envelope.from[0] && msg.envelope.from[0].address) || "").toLowerCase();
@@ -97,11 +99,17 @@ app.get("/api/emails", async (req, res) => {
             const esPrime = remitente.includes("amazon") || remitente.includes("primevideo");
 
             // ¿Trae un código de 6 dígitos?
-            const tieneCodigo6 = /(^|\D)\d{6}(\D|$)/.test(parsed.text || subject);
+            const tieneCodigo6 = /(^|\D)\d{6}(\D|$)/.test(textoPlano + " " + subject);
 
-            // Correos con código de 6 dígitos y asunto de código/verificación (Netflix, Disney, HBO Max):
+            // Prime Video (Amazon): solo correos con código de 6 dígitos y mención de código / verificación / OTP
+            const esAccesoUtilPrime = tieneCodigo6 && (
+                subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("otp") ||
+                contenido.includes("código") || contenido.includes("codigo") || contenido.includes("otp") || contenido.includes("verific")
+            );
+
+            // Correos con código de 6 dígitos y asunto de código/verificación (Netflix, Disney, HBO Max, Prime):
             // pasan aunque hablen de "cambio" o "cuenta". Los de contraseña siguen bloqueados.
-            const esCodigoVerificacion = (esNetflix || esDisney || esHBO || esPrime) && tieneCodigo6 && (subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode") || subject.includes("otp"));
+            const esCodigoVerificacion = (esPrime && esAccesoUtilPrime) || ((esNetflix || esDisney || esHBO) && tieneCodigo6 && (subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode") || subject.includes("otp")));
 
             // Los códigos de inicio de sesión ("Tu código de inicio de sesión...") sí deben pasar
             const esCodigoInicioSesion = (subject.includes("código") || subject.includes("codigo")) && (subject.includes("sesión") || subject.includes("sesion"));
@@ -114,12 +122,6 @@ app.get("/api/emails", async (req, res) => {
 
             // Disney y HBO Max: correos con código de verificación / acceso
             const esAccesoUtilOtros = tieneCodigo6 || subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode");
-
-            // Prime Video (Amazon): solo correos con código de 6 dígitos y mención de código / verificación / OTP
-            const esAccesoUtilPrime = tieneCodigo6 && (
-                subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("otp") ||
-                contenido.includes("código") || contenido.includes("codigo") || contenido.includes("otp") || contenido.includes("verific")
-            );
 
             const esAccesoUtil = (esNetflix && esAccesoUtilNetflix) || ((esDisney || esHBO) && esAccesoUtilOtros) || (esPrime && esAccesoUtilPrime);
 
