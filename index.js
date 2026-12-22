@@ -114,7 +114,10 @@ app.get("/api/emails", async (req, res) => {
             // Los códigos de inicio de sesión ("Tu código de inicio de sesión...") sí deben pasar
             const esCodigoInicioSesion = (subject.includes("código") || subject.includes("codigo")) && (subject.includes("sesión") || subject.includes("sesion"));
 
-            const esCorreoDeCambio = subject.includes("contraseña") || subject.includes("password") || contenido.includes("restablecer tu contraseña")
+            // Prime Video: el código de "Ayuda para la contraseña" también debe pasar
+            const esCodigoPrime = esPrime && esAccesoUtilPrime;
+
+            const esCorreoDeCambio = (!esCodigoPrime && (subject.includes("contraseña") || subject.includes("password") || contenido.includes("restablecer tu contraseña")))
                 || (!esCodigoVerificacion && (subject.includes("cambio") || subject.includes("cuenta") || (subject.includes("sesión") && !esCodigoInicioSesion) || contenido.includes("cambiar la información")));
 
             // Netflix: lo que ya pasaba + correos con código de 6 dígitos
