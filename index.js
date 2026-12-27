@@ -1,7 +1,6 @@
 require('dotenv').config();
 const express = require("express");
 const path = require("path");
-const fs = require("fs");
 const crypto = require("crypto");
 const { ImapFlow } = require("imapflow");
 const { simpleParser } = require('mailparser');
@@ -16,48 +15,123 @@ app.use(express.static(path.join(__dirname, "public")));
 // ================= CONFIGURACIÓN =================
 const EMAIL_USER = process.env.EMAIL_USER; 
 const EMAIL_PASS = process.env.EMAIL_PASS; 
-const ADMIN_KEY = process.env.ADMIN_KEY;   // clave para el panel de administración (/admin.html)
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "data", "clientes.json");
+const SPREADSHEET_ID = process.env.SPREADSHEET_ID;
+const SHEET_CSV_URL = process.env.SHEET_CSV_URL;   // opción sin credenciales: enlace CSV de la hoja publicada
+const SHEET_RANGE = process.env.SHEET_RANGE || "Clientes!A2:K1000"; // solo para la opción con credenciales
 const DURACION_SESION_MS = 24 * 60 * 60 * 1000; // 24 horas
+const REFRESCO_MS = 30 * 1000;                  // cada cuánto se relee la hoja
+
+// Columnas de la hoja (empiezan en 0: A=0, B=1, C=2, D=3, E=4...)
+const COL_NOMBRE = parseInt(process.env.COL_NOMBRE || "1", 10);    // B
+const COL_TELEFONO = parseInt(process.env.COL_TELEFONO || "2", 10); // C
+const COL_CORREO = parseInt(process.env.COL_CORREO || "4", 10);     // E
 
 let TOKEN_SECRET = process.env.TOKEN_SECRET;
 if (!TOKEN_SECRET) {
     TOKEN_SECRET = crypto.randomBytes(32).toString("hex");
     console.log("⚠️ Falta TOKEN_SECRET en el .env: las sesiones se cerrarán cada vez que se reinicie el servidor.");
 }
-if (!ADMIN_KEY) console.log("⚠️ Falta ADMIN_KEY en el .env: el panel de administración está desactivado.");
+if (!SHEET_CSV_URL && (!SPREADSHEET_ID || !process.env.GOOGLE_CREDENTIALS)) {
+    console.log("⚠️ Falta SHEET_CSV_URL (o SPREADSHEET_ID + GOOGLE_CREDENTIALS): no se podrán leer los clientes autorizados.");
+}
 
 const SERVICIOS_VALIDOS = ["netflix", "disney", "hbo", "prime"];
 const REGEX_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// ================= CLIENTES AUTORIZADOS =================
-// Cada cliente: { telefono (10 dígitos), nombre, correos: [cuentas asignadas], activo, creado }
-// Si "correos" está vacío, el cliente puede consultar cualquier correo.
-let clientes = [];
-
-function cargarClientes() {
-    try { clientes = JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); }
-    catch (e) { clientes = []; }
-}
-
-function guardarClientes() {
-    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-    const tmp = DATA_FILE + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(clientes, null, 2));
-    fs.renameSync(tmp, DATA_FILE);
-}
 
 function normalizarTel(t) {
     const d = (t || "").toString().replace(/\D/g, "");
     return d.length > 10 ? d.slice(-10) : d;
 }
 
-// Devuelve la lista de correos limpia, o null si alguno no es válido
-function limpiarCorreos(lista) {
-    const arr = Array.isArray(lista) ? lista : (lista || "").toString().split(/[,\s;]+/);
-    const limpios = [...new Set(arr.map(c => (c || "").toString().toLowerCase().trim()).filter(Boolean))];
-    if (limpios.length > 20 || limpios.some(c => c.length > 254 || !REGEX_CORREO.test(c))) return null;
-    return limpios;
+// ================= CLIENTES AUTORIZADOS (hoja de Google) =================
+// Cada fila de la hoja es una cuenta de un cliente. Un mismo teléfono puede tener varias filas:
+// sus correos asignados son todos los de sus filas. Para quitar a alguien, borra su fila.
+let clientes = [];          // [{ telefono, nombre, correos: [...], activo: true }]
+let ultimaCarga = 0;
+let cargadoAlgunaVez = false;
+let cargando = null;
+
+// Convierte el texto de un CSV en filas (maneja comillas, comas y saltos de línea dentro de las celdas)
+function parsearCSV(texto) {
+    const filas = [];
+    let fila = [], campo = "", comillas = false;
+    for (let i = 0; i < texto.length; i++) {
+        const ch = texto[i];
+        if (comillas) {
+            if (ch === '"') {
+                if (texto[i + 1] === '"') { campo += '"'; i++; } else comillas = false;
+            } else campo += ch;
+        } else if (ch === '"') {
+            comillas = true;
+        } else if (ch === ",") {
+            fila.push(campo); campo = "";
+        } else if (ch === "\n" || ch === "\r") {
+            if (ch === "\r" && texto[i + 1] === "\n") i++;
+            fila.push(campo); filas.push(fila); fila = []; campo = "";
+        } else campo += ch;
+    }
+    if (campo !== "" || fila.length) { fila.push(campo); filas.push(fila); }
+    return filas;
+}
+
+async function leerFilasDeLaHoja() {
+    // Opción 1 (sin credenciales): la hoja publicada en la web como CSV
+    if (SHEET_CSV_URL) {
+        const fetchFn = global.fetch || require("node-fetch");
+        const respuesta = await fetchFn(SHEET_CSV_URL);
+        if (!respuesta.ok) throw new Error("La hoja respondió con error " + respuesta.status);
+        const texto = await respuesta.text();
+        if (texto.trim().startsWith("<")) throw new Error("La hoja no está publicada como CSV");
+        return parsearCSV(texto).slice(1); // se salta la fila de encabezados
+    }
+
+    // Opción 2 (con credenciales de Google)
+    const { google } = require("googleapis");
+    const auth = new google.auth.GoogleAuth({
+        credentials: JSON.parse(process.env.GOOGLE_CREDENTIALS),
+        scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+    });
+    const sheets = google.sheets({ version: "v4", auth });
+    const r = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: SHEET_RANGE });
+    return r.data.values || [];
+}
+
+async function descargarClientes() {
+    const filas = await leerFilasDeLaHoja();
+
+    const porTel = new Map();
+    for (const f of filas) {
+        const tel = normalizarTel(f[COL_TELEFONO]);
+        if (tel.length !== 10) continue;
+        let c = porTel.get(tel);
+        if (!c) {
+            c = { telefono: tel, nombre: (f[COL_NOMBRE] || "").toString().trim() || "Cliente", correos: [], activo: true };
+            porTel.set(tel, c);
+        }
+        const correo = (f[COL_CORREO] || "").toString().toLowerCase().trim();
+        if (correo && REGEX_CORREO.test(correo) && !c.correos.includes(correo)) c.correos.push(correo);
+    }
+    return [...porTel.values()];
+}
+
+// Relee la hoja si ya pasaron REFRESCO_MS. Si falla, se conserva la última lista buena.
+async function asegurarClientes() {
+    if (Date.now() - ultimaCarga < REFRESCO_MS) return;
+    if (!cargando) {
+        cargando = descargarClientes()
+            .then(lista => {
+                clientes = lista;
+                cargadoAlgunaVez = true;
+                ultimaCarga = Date.now();
+                console.log(`Clientes autorizados cargados: ${clientes.length}`);
+            })
+            .catch(e => {
+                console.log("Error leyendo la hoja de clientes:", e.message);
+                ultimaCarga = Date.now() - REFRESCO_MS + 5000; // reintenta en 5 segundos
+            })
+            .finally(() => { cargando = null; });
+    }
+    await cargando;
 }
 
 // ================= SESIONES (tokens firmados) =================
@@ -105,98 +179,50 @@ function permitirPeticion(clave, max, ventanaMs) {
     return true;
 }
 
-// ================= MIDDLEWARES =================
-function requireCliente(req, res, next) {
-    const auth = req.headers.authorization || "";
-    const payload = verificarToken(auth.startsWith("Bearer ") ? auth.slice(7) : "");
-    if (!payload) return res.status(401).json({ error: "Sesión no válida" });
-    // Se revisa en cada consulta: si lo desactivas o borras, pierde el acceso al instante
-    const cliente = clientes.find(c => c.telefono === payload.tel);
-    if (!cliente || !cliente.activo) return res.status(401).json({ error: "Número no autorizado" });
-    req.cliente = cliente;
-    next();
-}
+// ================= MIDDLEWARE DE SESIÓN =================
+async function requireCliente(req, res, next) {
+    try {
+        const auth = req.headers.authorization || "";
+        const payload = verificarToken(auth.startsWith("Bearer ") ? auth.slice(7) : "");
+        if (!payload) return res.status(401).json({ error: "Sesión no válida" });
 
-function requireAdmin(req, res, next) {
-    if (!ADMIN_KEY) return res.status(503).json({ error: "Administración desactivada (falta ADMIN_KEY)" });
-    const clave = "admin:" + req.ip;
-    if (bloqueado(clave)) return res.status(429).json({ error: "Demasiados intentos. Intenta más tarde." });
-    const enviada = (req.headers["x-admin-key"] || "").toString();
-    const a = crypto.createHash("sha256").update(enviada).digest();
-    const b = crypto.createHash("sha256").update(ADMIN_KEY).digest();
-    if (!crypto.timingSafeEqual(a, b)) {
-        registrarFallo(clave);
-        return res.status(401).json({ error: "Clave incorrecta" });
+        await asegurarClientes();
+        if (!cargadoAlgunaVez) return res.status(503).json({ error: "No se pudo verificar tu número. Intenta de nuevo en un momento." });
+
+        // Se revisa en cada consulta: si quitas la fila de la hoja, pierde el acceso en segundos
+        const cliente = clientes.find(c => c.telefono === payload.tel);
+        if (!cliente || !cliente.activo) return res.status(401).json({ error: "Número no autorizado" });
+        req.cliente = cliente;
+        next();
+    } catch (e) {
+        res.status(500).json({ error: "Error" });
     }
-    next();
 }
 
 // ================= LOGIN DE CLIENTES (por teléfono) =================
-app.post("/api/login", (req, res) => {
-    const clave = "login:" + req.ip;
-    if (bloqueado(clave)) return res.status(429).json({ error: "Demasiados intentos. Intenta más tarde." });
+app.post("/api/login", async (req, res) => {
+    try {
+        const clave = "login:" + req.ip;
+        if (bloqueado(clave)) return res.status(429).json({ error: "Demasiados intentos. Intenta más tarde." });
 
-    const tel = normalizarTel(req.body && req.body.telefono);
-    const cliente = tel.length === 10 ? clientes.find(c => c.telefono === tel && c.activo) : null;
-    if (!cliente) {
-        registrarFallo(clave);
-        return res.status(401).json({ error: "Este número no está autorizado. Contacta al administrador." });
+        await asegurarClientes();
+        if (!cargadoAlgunaVez) return res.status(503).json({ error: "No se pudo verificar tu número. Intenta de nuevo en un momento." });
+
+        const tel = normalizarTel(req.body && req.body.telefono);
+        const cliente = tel.length === 10 ? clientes.find(c => c.telefono === tel && c.activo) : null;
+        if (!cliente) {
+            registrarFallo(clave);
+            return res.status(401).json({ error: "Este número no está autorizado. Contacta al administrador." });
+        }
+        const token = firmarToken({ tel: cliente.telefono, exp: Date.now() + DURACION_SESION_MS });
+        res.json({ token, nombre: cliente.nombre, correos: cliente.correos });
+    } catch (e) {
+        res.status(500).json({ error: "Error" });
     }
-    const token = firmarToken({ tel: cliente.telefono, exp: Date.now() + DURACION_SESION_MS });
-    res.json({ token, nombre: cliente.nombre, correos: cliente.correos });
 });
 
 app.get("/api/me", requireCliente, (req, res) => {
     res.json({ nombre: req.cliente.nombre, correos: req.cliente.correos });
-});
-
-// ================= ADMINISTRACIÓN DE CLIENTES =================
-app.get("/api/admin/clientes", requireAdmin, (req, res) => {
-    res.json({ clientes });
-});
-
-app.post("/api/admin/clientes", requireAdmin, (req, res) => {
-    const tel = normalizarTel(req.body.telefono);
-    const nombre = (req.body.nombre || "").toString().trim().slice(0, 60);
-    const correos = limpiarCorreos(req.body.correos);
-    if (tel.length !== 10) return res.status(400).json({ error: "Teléfono no válido (deben ser 10 dígitos)" });
-    if (!nombre) return res.status(400).json({ error: "Falta el nombre" });
-    if (!correos) return res.status(400).json({ error: "Alguno de los correos no es válido" });
-    if (clientes.some(c => c.telefono === tel)) return res.status(409).json({ error: "Ese número ya está registrado" });
-
-    const nuevo = { telefono: tel, nombre, correos, activo: true, creado: new Date().toISOString() };
-    clientes.push(nuevo);
-    guardarClientes();
-    res.json(nuevo);
-});
-
-app.put("/api/admin/clientes/:telefono", requireAdmin, (req, res) => {
-    const cliente = clientes.find(c => c.telefono === normalizarTel(req.params.telefono));
-    if (!cliente) return res.status(404).json({ error: "No existe ese número" });
-
-    if (req.body.nombre !== undefined) {
-        const nombre = req.body.nombre.toString().trim().slice(0, 60);
-        if (!nombre) return res.status(400).json({ error: "Falta el nombre" });
-        cliente.nombre = nombre;
-    }
-    if (req.body.correos !== undefined) {
-        const correos = limpiarCorreos(req.body.correos);
-        if (!correos) return res.status(400).json({ error: "Alguno de los correos no es válido" });
-        cliente.correos = correos;
-    }
-    if (typeof req.body.activo === "boolean") cliente.activo = req.body.activo;
-
-    guardarClientes();
-    res.json(cliente);
-});
-
-app.delete("/api/admin/clientes/:telefono", requireAdmin, (req, res) => {
-    const tel = normalizarTel(req.params.telefono);
-    const antes = clientes.length;
-    clientes = clientes.filter(c => c.telefono !== tel);
-    if (clientes.length === antes) return res.status(404).json({ error: "No existe ese número" });
-    guardarClientes();
-    res.json({ ok: true });
 });
 
 // ================= CONSULTA DE CÓDIGOS =================
@@ -215,8 +241,8 @@ app.get("/api/emails", requireCliente, async (req, res) => {
     if (!correoFiltro || correoFiltro.length > 254 || !REGEX_CORREO.test(correoFiltro)) {
         return res.status(400).json({ error: "Correo no válido" });
     }
-    // Si el cliente tiene cuentas asignadas, solo puede consultar esas
-    if (req.cliente.correos.length > 0 && !req.cliente.correos.includes(correoFiltro)) {
+    // Solo puede consultar las cuentas que tiene en la hoja
+    if (!req.cliente.correos.includes(correoFiltro)) {
         return res.status(403).json({ error: "Ese correo no está asignado a tu número" });
     }
 
@@ -342,5 +368,5 @@ app.get("/api/emails", requireCliente, async (req, res) => {
     }
 });
 
-cargarClientes();
+asegurarClientes();
 app.listen(PORT, '0.0.0.0', () => { console.log("🚀 Monitor de Diagnóstico activo"); });
