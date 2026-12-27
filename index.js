@@ -16,7 +16,8 @@ app.use(express.static(path.join(__dirname, "public")));
 const EMAIL_USER = process.env.EMAIL_USER; 
 const EMAIL_PASS = process.env.EMAIL_PASS; 
 const SPREADSHEET_ID = process.env.SPREADSHEET_ID;
-const SHEET_CSV_URL = process.env.SHEET_CSV_URL;   // opción sin credenciales: enlace CSV de la hoja publicada
+// Opción sin credenciales: enlace CSV de la hoja publicada (se limpian espacios, comillas y el nombre de la variable si se pegó por error)
+const SHEET_CSV_URL = (process.env.SHEET_CSV_URL || "").trim().replace(/^SHEET_CSV_URL\s*=?\s*/, "").replace(/^["']+|["']+$/g, "").trim();
 const SHEET_RANGE = process.env.SHEET_RANGE || "Clientes!A2:K1000"; // solo para la opción con credenciales
 const DURACION_SESION_MS = 24 * 60 * 60 * 1000; // 24 horas
 const REFRESCO_MS = 30 * 1000;                  // cada cuánto se relee la hoja
@@ -30,6 +31,12 @@ let TOKEN_SECRET = process.env.TOKEN_SECRET;
 if (!TOKEN_SECRET) {
     TOKEN_SECRET = crypto.randomBytes(32).toString("hex");
     console.log("⚠️ Falta TOKEN_SECRET en el .env: las sesiones se cerrarán cada vez que se reinicie el servidor.");
+}
+if (SHEET_CSV_URL) {
+    console.log(`Enlace de la hoja detectado: ${SHEET_CSV_URL.slice(0, 45)}... (${SHEET_CSV_URL.length} caracteres)`);
+    if (!/^https:\/\/docs\.google\.com\/spreadsheets\//.test(SHEET_CSV_URL)) {
+        console.log("⚠️ El enlace de SHEET_CSV_URL no parece de Google Sheets: debe empezar con https://docs.google.com/spreadsheets/");
+    }
 }
 if (!SHEET_CSV_URL && (!SPREADSHEET_ID || !process.env.GOOGLE_CREDENTIALS)) {
     console.log("⚠️ Falta SHEET_CSV_URL (o SPREADSHEET_ID + GOOGLE_CREDENTIALS): no se podrán leer los clientes autorizados.");
@@ -78,7 +85,13 @@ async function leerFilasDeLaHoja() {
     // Opción 1 (sin credenciales): la hoja publicada en la web como CSV
     if (SHEET_CSV_URL) {
         const fetchFn = global.fetch || require("node-fetch");
-        const respuesta = await fetchFn(SHEET_CSV_URL);
+        let respuesta;
+        try {
+            respuesta = await fetchFn(SHEET_CSV_URL);
+        } catch (e) {
+            const causa = (e.cause && (e.cause.code || e.cause.message)) || e.message;
+            throw new Error("No se pudo abrir el enlace de la hoja (" + causa + ")");
+        }
         if (!respuesta.ok) throw new Error("La hoja respondió con error " + respuesta.status);
         const texto = await respuesta.text();
         if (texto.trim().startsWith("<")) throw new Error("La hoja no está publicada como CSV");
