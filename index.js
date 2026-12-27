@@ -294,6 +294,12 @@ app.get("/api/emails", requireCliente, async (req, res) => {
                 contenido.includes("código") || contenido.includes("codigo") || contenido.includes("otp") || contenido.includes("verific")
             );
 
+            // Netflix: "Aprueba la nueva solicitud de inicio de sesión" (trae un botón Aprobar, sin código)
+            const esAprobacionNetflix = esNetflix && (
+                subject.includes("aprueba") || subject.includes("solicitud de inicio de sesión") || subject.includes("solicitud de inicio de sesion") ||
+                contenido.includes("enlace de inicio de sesión") || contenido.includes("enlace de inicio de sesion")
+            );
+
             // Correos con código de 6 dígitos y asunto de código/verificación (Netflix, Disney, HBO Max, Prime):
             // pasan aunque hablen de "cambio" o "cuenta". Los de contraseña siguen bloqueados.
             const esCodigoVerificacion = (esPrime && esAccesoUtilPrime) || ((esNetflix || esDisney || esHBO) && tieneCodigo6 && (subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode") || subject.includes("otp")));
@@ -305,10 +311,10 @@ app.get("/api/emails", requireCliente, async (req, res) => {
             const esCodigoPrime = esPrime && esAccesoUtilPrime;
 
             const esCorreoDeCambio = (!esCodigoPrime && (subject.includes("contraseña") || subject.includes("password") || contenido.includes("restablecer tu contraseña")))
-                || (!esCodigoVerificacion && (subject.includes("cambio") || subject.includes("cuenta") || (subject.includes("sesión") && !esCodigoInicioSesion) || contenido.includes("cambiar la información")));
+                || (!(esCodigoVerificacion || esAprobacionNetflix) && (subject.includes("cambio") || subject.includes("cuenta") || (subject.includes("sesión") && !esCodigoInicioSesion) || contenido.includes("cambiar la información")));
 
             // Netflix: lo que ya pasaba + correos con código de 6 dígitos
-            const esAccesoUtilNetflix = subject.includes("código") || subject.includes("codigo") || subject.includes("temporal") || subject.includes("hogar") || subject.includes("viaje") || tieneCodigo6;
+            const esAccesoUtilNetflix = subject.includes("código") || subject.includes("codigo") || subject.includes("temporal") || subject.includes("hogar") || subject.includes("viaje") || tieneCodigo6 || esAprobacionNetflix;
 
             // Disney y HBO Max: correos con código de verificación / acceso
             const esAccesoUtilOtros = tieneCodigo6 || subject.includes("código") || subject.includes("codigo") || subject.includes("code") || subject.includes("verific") || subject.includes("acceso") || subject.includes("passcode");
